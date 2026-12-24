@@ -1,0 +1,172 @@
+name: Wisecow CI-CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE_NAME: ghcr.io/abhinaypilli88/accuknox-devops-assessment
+
+jobs:
+  build-test:
+    name: Build and Test Docker Image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t wisecow:test .
+
+      - name: Start application container
+        run: |
+          docker run -d --name wisecow-test \
+            -p 127.0.0.1:4499:4499 wisecow:test
+
+      - name: Test application health
+        run: |
+          curl --fail --retry 10 --retry-connrefused \
+            --retry-delay 2 --max-time 15 \
+            http://localhost:4499/health
+
+      - name: Test Wisecow response
+        run: |
+          curl --fail --max-time 15 \
+            http://localhost:4499/ | grep -q '<pre>'
+
+      - name: Container logs
+        if: always()
+        run: docker logs wisecow-test || true
+
+      - name: Clean up container
+        if: always()
+        run: docker rm -f wisecow-test || true
+
+  publish:
+    name: Publish Image to GHCR
+    needs: build-test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:latest
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+  deploy:
+    name: Kubernetes Deployment Verification
+    needs: publish
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create Kubernetes cluster
+        uses: helm/kind-action@v1
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Load published image
+        run: |
+          docker pull "$IMAGE_NAME:${{ github.sha }}"
+          kind load docker-image "$IMAGE_NAME:${{ github.sha }}"
+
+      - name: Generate temporary TLS certificate
+        run: |
+          mkdir -p certs
+          openssl req -x509 -nodes -days 1 \
+            -newkey rsa:2048 \
+            -keyout certs/tls.key \
+            -out certs/tls.crt \
+            -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+
+          kubectl create secret tls wisecow-tls \
+            --cert=certs/tls.crt \
+            --key=certs/tls.key
+
+      - name: Deploy Wisecow
+        run: |
+          kubectl set image -f k8s/deployment.yaml \
+            wisecow="$IMAGE_NAME:${{ github.sha }}" \
+            --local -o yaml | kubectl apply -f -
+
+          kubectl apply -f k8s/service.yaml
+          kubectl apply -f k8s/nginx-configmap.yaml
+          kubectl apply -f k8s/nginx-deployment.yaml
+          kubectl apply -f k8s/nginx-service.yaml
+
+      - name: Wait for deployments
+        run: |
+          kubectl rollout status \
+            deployment/wisecow-deployment --timeout=180s
+
+          kubectl rollout status \
+            deployment/wisecow-nginx --timeout=180s
+
+      - name: Verify HTTPS application
+        run: |
+          kubectl port-forward \
+            service/wisecow-https-service 8443:443 \
+            > port-forward.log 2>&1 &
+
+          PF_PID=$!
+          trap 'kill "$PF_PID" 2>/dev/null || true' EXIT
+
+          curl --fail --retry 10 --retry-connrefused \
+            --retry-delay 2 --max-time 15 \
+            --cacert certs/tls.crt \
+            https://localhost:8443/health
+
+          for i in $(seq 1 10); do
+            curl --fail --silent --show-error \
+              --max-time 15 \
+              --cacert certs/tls.crt \
+              https://localhost:8443/ | grep -q '<pre>' || exit 1
+
+            echo "HTTPS test $i passed"
+          done
+
+      - name: Deployment diagnostics
+        if: always()
+        run: |
+          kubectl get pods -o wide || true
+          kubectl get services || true
+          kubectl logs deployment/wisecow-nginx --tail=30 || true
+          kubectl logs -l app=wisecow --tail=20 || true
