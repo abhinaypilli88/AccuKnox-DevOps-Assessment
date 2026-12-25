@@ -40,25 +40,24 @@ The project demonstrates Docker containerization, Kubernetes orchestration, secu
 ## System Architecture
 
 ```mermaid
-flowchart TD
-    U[User or Browser] -->|HTTPS Port 8443| PF[kubectl Port Forward]
-    PF --> NS[NGINX HTTPS Service]
-    NS --> N[NGINX TLS Reverse Proxy]
-    N -->|Internal HTTP| S[Wisecow ClusterIP Service]
-    S --> P1[Wisecow Pod 1]
-    S --> P2[Wisecow Pod 2]
-
-    G[GitHub Repository] --> A[GitHub Actions]
-    A --> T[Build and Test]
-    T --> R[GitHub Container Registry]
-    R --> K[Kubernetes Deployment Verification]
-    K --> C[Successful Workflow]
-    C --> CD[PowerShell CD Script]
-    CD -->|Update Image| P1
-    CD -->|Update Image| P2
-
-    M[Application Health Checker] -->|HTTPS Health Check| PF
-    H[System Health Monitor] --> OS[System Resources]
+graph TD;
+    U["User or Browser"] -->|HTTPS Port 8443| PF["kubectl Port Forward"];
+    PF --> NS["NGINX HTTPS Service"];
+    NS --> N["NGINX TLS Reverse Proxy"];
+    N -->|Internal HTTP| S["Wisecow ClusterIP Service"];
+    S --> P1["Wisecow Pod 1"];
+    S --> P2["Wisecow Pod 2"];
+    G["GitHub Repository"] --> A["GitHub Actions"];
+    A --> T["Build and Test"];
+    T --> R["GitHub Container Registry"];
+    R --> K["Kubernetes Deployment Verification"];
+    K --> C["Successful Workflow"];
+    C --> CD["PowerShell CD Script"];
+    CD -->|Update Image| D["Kubernetes Deployment"];
+    D --> P1;
+    D --> P2;
+    M["Application Health Checker"] -->|HTTPS Health Check| PF;
+    H["System Health Monitor"] --> OS["System Resources"];
 ```
 
 ## Repository Structure
